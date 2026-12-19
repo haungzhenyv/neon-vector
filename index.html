@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#070913" />
+    <meta
+      name="description"
+      content="NEON VECTOR 霓虹割草 — 手机触屏赛博霓虹动作肉鸽小游戏，6大自动武器 + 4大立体BOSS，点开即玩！"
+    />
+    <meta property="og:title" content="NEON VECTOR · 霓虹割草" />
+    <meta
+      property="og:description"
+      content="手机触屏赛博霓虹动作肉鸽小游戏，单指操控战机割草打BOSS，打开即玩！"
+    />
+    <meta property="og:type" content="website" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070913'/%3E%3Cpath d='M32 10L50 48L32 39L14 48Z' fill='%2300f0ff' stroke='%23e8feff' stroke-width='2'/%3E%3C/svg%3E"
+    />
+    <title>NEON VECTOR · 霓虹割草</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Active Gameplay HUD -->
+      <div id="hud" class="hud hidden" aria-hidden="true">
+        <div class="hud-xp-bar">
+          <div id="xp-fill" class="hud-xp-fill"></div>
+          <span id="xp-label" class="hud-xp-label">LV.1</span>
+        </div>
+
+        <div class="hud-top-row">
+          <div class="hud-stat-group">
+            <div class="hud-hp-wrap">
+              <div id="hp-fill" class="hud-hp-fill"></div>
+              <span id="hp-text" class="hud-hp-text">100 / 100</span>
+            </div>
+            <div class="hud-mini-stats">
+              <span class="pill pill-kill"><i class="dot dot-pink"></i><b id="kill-count">0</b></span>
+              <span class="pill pill-score"><i class="dot dot-cyan"></i><b id="score-count">0</b></span>
+            </div>
+          </div>
+
+          <div class="hud-timer-box">
+            <div id="timer-text" class="hud-timer">00:00</div>
+            <div id="mode-badge" class="hud-mode-badge">标准模式</div>
+          </div>
+
+          <div class="hud-actions">
+            <button id="btn-mute" class="icon-btn" type="button" aria-label="音效开关" title="音效开关">
+              <svg id="icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+              <svg id="icon-sound-off" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                <line x1="23" y1="9" x2="17" y2="15" />
+                <line x1="17" y1="9" x2="23" y2="15" />
+              </svg>
+            </button>
+            <button id="btn-pause" class="icon-btn" type="button" aria-label="暂停" title="暂停">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <rect x="6" y="4" width="4" height="16" rx="1" />
+                <rect x="14" y="4" width="4" height="16" rx="1" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="weapon-bar" class="hud-weapon-bar"></div>
+
+        <!-- Boss Health Bar -->
+        <div id="boss-hud" class="boss-hud hidden">
+          <div class="boss-hud-label">
+            <div class="boss-title-wrap">
+              <span id="boss-name">OMEGA LEVIATHAN</span>
+              <span id="boss-phase-badge" class="boss-phase-badge hidden">PHASE II</span>
+            </div>
+            <span id="boss-hp-num">100%</span>
+          </div>
+          <div id="boss-subtitle" class="boss-subtitle"></div>
+          <div class="boss-bar-track">
+            <div id="boss-bar-fill" class="boss-bar-fill"></div>
+          </div>
+        </div>
+
+        <!-- Transient Warning / Event Banner -->
+        <div id="event-banner" class="event-banner hidden"></div>
+
+        <!-- Mobile Touch Hint (auto-fades on first touch) -->
+        <div id="touch-hint" class="touch-hint">拖动屏幕任意位置移动</div>
+
+        <!-- Dash Touch Button -->
+        <button id="btn-dash" class="dash-btn" type="button" aria-label="冲刺">
+          <svg class="dash-ring" viewBox="0 0 76 76">
+            <circle class="dash-ring-bg" cx="38" cy="38" r="34" />
+            <circle id="dash-ring-fg" class="dash-ring-fg" cx="38" cy="38" r="34" />
+          </svg>
+          <span class="dash-label">冲刺</span>
+          <span id="dash-cd-text" class="dash-cd-text hidden">0.0</span>
+        </button>
+      </div>
+
+      <!-- Start Screen Overlay -->
+      <section id="screen-start" class="overlay screen-start">
+        <div class="start-card">
+          <div class="logo-chip">MOBILE ROGUELIKE · V1.0</div>
+          <h1 class="game-title">
+            <span class="title-cyan">NEON</span>
+            <span class="title-pink">VECTOR</span>
+          </h1>
+          <p class="game-subtitle">霓虹割草 · 单指触屏动作肉鸽</p>
+
+          <div class="mode-switch" role="tablist" aria-label="选择模式">
+            <button id="mode-standard" class="mode-btn active" type="button" data-mode="standard">
+              <span class="mode-name">标准模式</span>
+              <span class="mode-desc">4大BOSS · 3分钟通关</span>
+            </button>
+            <button id="mode-bossrush" class="mode-btn" type="button" data-mode="bossrush">
+              <span class="mode-name">BOSS狂潮</span>
+              <span class="mode-desc">极速连战 · 密集掉装</span>
+            </button>
+            <button id="mode-endless" class="mode-btn" type="button" data-mode="endless">
+              <span class="mode-name">无尽模式</span>
+              <span class="mode-desc">无限波次 · 挑战极限</span>
+            </button>
+          </div>
+
+          <button id="btn-start" class="primary-btn" type="button">
+            <span>开始战斗</span>
+          </button>
+
+          <div class="best-stats-grid">
+            <div class="stat-cell">
+              <span class="stat-label">最长生存</span>
+              <strong id="best-time">00:00</strong>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">最高分数</span>
+              <strong id="best-score">0</strong>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">最高等级</span>
+              <strong id="best-level">LV.1</strong>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">累计击破</span>
+              <strong id="total-kills">0</strong>
+            </div>
+          </div>
+
+          <div class="controls-note">
+            <span>触屏：左/任意区拖动移动 · 右下冲刺</span>
+            <span>键盘：WASD/方向键 · 空格冲刺 · P 暂停</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Level-Up 3-Pick-1 Modal -->
+      <section id="screen-levelup" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="levelup-title">
+        <div class="modal-card levelup-card">
+          <div class="modal-head">
+            <span class="levelup-tag">SYSTEM UPGRADE</span>
+            <h2 id="levelup-title">等级提升 · 选择强化</h2>
+            <p id="levelup-sub" class="modal-sub">点击卡片立即装备（快捷键 1 / 2 / 3）</p>
+          </div>
+          <div id="upgrade-choices" class="upgrade-choices"></div>
+          <div class="levelup-footer">
+            <button id="btn-reroll" class="secondary-btn" type="button">
+              <span>刷新选项</span>
+              <b id="reroll-count">2</b>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Pause Modal -->
+      <section id="screen-pause" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+        <div class="modal-card pause-card">
+          <h2 id="pause-title">系统暂停</h2>
+          <div class="pause-toggles">
+            <button id="pause-toggle-sound" class="toggle-btn" type="button">
+              <span>音效与律动</span>
+              <b id="pause-sound-state">开</b>
+            </button>
+            <button id="pause-toggle-haptics" class="toggle-btn" type="button">
+              <span>触感震动</span>
+              <b id="pause-haptics-state">开</b>
+            </button>
+          </div>
+          <div class="pause-build-list" id="pause-build-list"></div>
+          <div class="modal-btn-col">
+            <button id="btn-resume" class="primary-btn" type="button">继续战斗</button>
+            <button id="btn-restart-pause" class="secondary-btn" type="button">重新开始</button>
+            <button id="btn-home-pause" class="ghost-btn" type="button">返回标题</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Game Over / Victory Summary Modal -->
+      <section id="screen-end" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="end-title">
+        <div class="modal-card end-card">
+          <div id="end-badge" class="end-badge">SIGNAL LOST</div>
+          <h2 id="end-title">战斗结束</h2>
+          <p id="end-new-record" class="record-banner hidden">NEW RECORD · 刷新历史最佳!</p>
+
+          <div class="end-summary-grid">
+            <div class="stat-cell">
+              <span class="stat-label">生存时间</span>
+              <strong id="end-time">00:00</strong>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">最终得分</span>
+              <strong id="end-score">0</strong>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">击破数</span>
+              <strong id="end-kills">0</strong>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">达成等级</span>
+              <strong id="end-level">LV.1</strong>
+            </div>
+          </div>
+
+          <div class="damage-breakdown">
+            <div class="breakdown-title">武器伤害贡献</div>
+            <div id="damage-bars" class="damage-bars"></div>
+          </div>
+
+          <div class="modal-btn-col">
+            <button id="btn-continue-endless" class="accent-btn hidden" type="button">继续无尽模式</button>
+            <button id="btn-play-again" class="primary-btn" type="button">再来一局</button>
+            <button id="btn-home-end" class="ghost-btn" type="button">返回标题</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
