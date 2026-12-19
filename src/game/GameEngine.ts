@@ -17,6 +17,8 @@ import { loadSaveData, persistSaveData } from './systems/Storage.ts';
 import { clampToArena, WaveSpawner } from './systems/WaveSpawner.ts';
 import { WeaponSystem } from './systems/WeaponSystem.ts';
 import type {
+  BossHazardZone,
+  BossLaser,
   BossVariant,
   Enemy,
   EnemyKind,
@@ -66,6 +68,8 @@ export class GameEngine {
   private nextEnemyId = 1;
   private nextEnemyProjId = 1;
   private nextPickupId = 1;
+  private nextLaserId = 1;
+  private nextHazardId = 1;
 
   phase: GamePhase = 'start';
   mode: GameMode = 'standard';
@@ -73,6 +77,8 @@ export class GameEngine {
   player: PlayerState;
   enemies: Enemy[] = [];
   enemyProjectiles: EnemyProjectile[] = [];
+  bossLasers: BossLaser[] = [];
+  bossHazards: BossHazardZone[] = [];
   pickups: Pickup[] = [];
   currentChoices: UpgradeChoice[] = [];
   private pendingLevelUps = 0;
@@ -124,7 +130,7 @@ export class GameEngine {
       maxHp: 100,
       regenPerSec: 0,
       xp: 0,
-      xpToNext: 5,
+      xpToNext: 14,
       level: 1,
       baseSpeed: 232,
       invulnTimer: 0.4,
@@ -165,6 +171,8 @@ export class GameEngine {
     this.enemies.length = 0;
     this.pickups.length = 0;
     this.enemyProjectiles.length = 0;
+    this.bossLasers.length = 0;
+    this.bossHazards.length = 0;
     this.weapons.reset();
     this.particles.clear();
     // Showcase a floating volumetric Boss alongside escort drones on the title screen
@@ -210,6 +218,8 @@ export class GameEngine {
     this.stats = this.createInitialStats();
     this.enemies.length = 0;
     this.enemyProjectiles.length = 0;
+    this.bossLasers.length = 0;
+    this.bossHazards.length = 0;
     this.pickups.length = 0;
     this.weapons.reset();
     this.particles.clear();
@@ -624,6 +634,8 @@ export class GameEngine {
 
     // Update enemies
     this.updateEnemies(dt);
+    this.updateBossLasers(dt);
+    this.updateBossHazards(dt);
     this.updateEnemyProjectiles(dt);
     this.updatePickups(dt);
     this.particles.update(dt);
@@ -787,6 +799,12 @@ export class GameEngine {
     this.particles.spawnRing(e.x, e.y, e.radius * (e.kind === 'boss' ? 3.5 : 1.9), e.color, e.kind === 'boss' ? 0.55 : 0.25, e.kind === 'boss' ? 6 : 2.5);
 
     if (e.kind === 'boss') {
+      // Clear any active beams owned by this defeated Boss
+      for (let i = this.bossLasers.length - 1; i >= 0; i--) {
+        if (this.bossLasers[i].ownerId === e.id) {
+          this.bossLasers.splice(i, 1);
+        }
+      }
       this.stats.bossesDefeated++;
       this.player.rerolls++;
       this.hitStopTimer = 0.05;
@@ -931,7 +949,9 @@ export class GameEngine {
     vx: number,
     vy: number,
     damage: number,
-    color: string
+    color: string,
+    homing = false,
+    life = 3.4
   ): void {
     if (this.enemyProjectiles.length >= LIMITS.maxEnemyProjectiles) return;
     this.enemyProjectiles.push({
@@ -940,10 +960,12 @@ export class GameEngine {
       y,
       vx,
       vy,
-      radius: 6,
+      radius: homing ? 7.5 : 6,
       damage,
       color,
-      life: 3.4
+      life,
+      homing,
+      speed: Math.hypot(vx, vy)
     });
   }
 
@@ -952,6 +974,15 @@ export class GameEngine {
     for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) {
       const b = this.enemyProjectiles[i];
       b.life -= dt;
+      if (b.homing && b.speed) {
+        const curAngle = Math.atan2(b.vy, b.vx);
+        const desired = Math.atan2(p.y - b.y, p.x - b.x);
+        const diff = normalizeAngle(desired - curAngle);
+        const turn = Math.max(-1.85 * dt, Math.min(1.85 * dt, diff));
+        const nextAngle = curAngle + turn;
+        b.vx = Math.cos(nextAngle) * b.speed;
+        b.vy = Math.sin(nextAngle) * b.speed;
+      }
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       if (
@@ -1105,7 +1136,7 @@ export class GameEngine {
       for (const other of this.pickups) {
         if (other.kind === 'xp') other.magnetized = true;
       }
-      this.gainXp(p.xpToNext);
+      this.gainXp(Math.round(p.xpToNext * 0.65));
     }
   }
 
@@ -1117,7 +1148,7 @@ export class GameEngine {
       p.xp -= p.xpToNext;
       p.level++;
       this.stats.level = p.level;
-      p.xpToNext = Math.round(5 + p.level * 4 + Math.pow(p.level, 1.35));
+      p.xpToNext = Math.round(12 + p.level * 10 + Math.pow(p.level, 1.62) * 2.2);
       if (leveled) {
         this.pendingLevelUps++;
       } else {
@@ -1240,11 +1271,151 @@ export class GameEngine {
       player: this.player,
       enemies: this.enemies,
       enemyProjectiles: this.enemyProjectiles,
+      bossLasers: this.bossLasers,
+      bossHazards: this.bossHazards,
       pickups: this.pickups,
       weapons: this.weapons,
       particles: this.particles,
       joystick: this.input.joystick,
       showJoystick: this.phase === 'playing'
+    });
+  }
+
+  private updateBossLasers(dt: number): void {
+    const p = this.player;
+    for (let i = this.bossLasers.length - 1; i >= 0; i--) {
+      const l = this.bossLasers[i];
+      const owner = this.enemies.find((e) => e.id === l.ownerId);
+      if (!owner || owner.hp <= 0) {
+        this.bossLasers.splice(i, 1);
+        continue;
+      }
+      l.x = owner.x;
+      l.y = owner.y;
+
+      if (l.telegraphTimer > 0) {
+        l.telegraphTimer -= dt;
+        if (l.telegraphTimer <= 0) {
+          this.sound.playLaser();
+          this.addShake(4);
+        }
+        continue;
+      }
+
+      l.angle += l.sweepSpeed * dt;
+      l.activeTimer -= dt;
+      if (l.activeTimer <= 0) {
+        this.bossLasers.splice(i, 1);
+        continue;
+      }
+
+      const x2 = l.x + Math.cos(l.angle) * l.length;
+      const y2 = l.y + Math.sin(l.angle) * l.length;
+      const dist = pointToSegDist(p.x, p.y, l.x, l.y, x2, y2);
+      if (dist <= p.radius + l.width * 0.45) {
+        this.damagePlayer(l.damage);
+      }
+    }
+  }
+
+  private updateBossHazards(dt: number): void {
+    const p = this.player;
+    for (let i = this.bossHazards.length - 1; i >= 0; i--) {
+      const h = this.bossHazards[i];
+      h.timer -= dt;
+      const dx = h.x - p.x;
+      const dy = h.y - p.y;
+      const dist = Math.hypot(dx, dy) || 1;
+
+      if (h.kind === 'strike') {
+        if (h.timer <= 0) {
+          this.particles.spawnRing(h.x, h.y, h.radius * 1.15, h.color, 0.36, 5);
+          this.particles.burst(h.x, h.y, h.color, 10, 60, 210, 2.2, 4.8);
+          this.sound.playNova();
+          this.addShake(5);
+          if (dist <= h.radius) {
+            this.damagePlayer(h.damage);
+          }
+          this.bossHazards.splice(i, 1);
+        }
+      } else {
+        // vortex gravity pull
+        const pullRadius = h.radius * 1.45;
+        if (dist < pullRadius && p.dashTimer <= 0) {
+          const pullStrength = 135 * (1 - dist / pullRadius) * dt;
+          const clamped = clampToArena(
+            p.x + (dx / dist) * pullStrength,
+            p.y + (dy / dist) * pullStrength,
+            p.radius + 10
+          );
+          p.x = clamped.x;
+          p.y = clamped.y;
+        }
+        h.tickTimer -= dt;
+        if (h.tickTimer <= 0) {
+          h.tickTimer = 0.45;
+          if (dist <= h.radius * 0.38) {
+            this.damagePlayer(h.damage);
+          }
+        }
+        if (h.timer <= 0) {
+          this.particles.spawnRing(h.x, h.y, h.radius * 0.9, h.color, 0.3, 3);
+          this.bossHazards.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  private spawnBossLaser(
+    owner: Enemy,
+    angle: number,
+    sweepSpeed: number,
+    length: number,
+    width: number,
+    telegraph: number,
+    active: number,
+    damage: number,
+    color: string
+  ): void {
+    this.bossLasers.push({
+      id: this.nextLaserId++,
+      ownerId: owner.id,
+      x: owner.x,
+      y: owner.y,
+      angle,
+      sweepSpeed,
+      length,
+      width,
+      telegraphTimer: telegraph,
+      maxTelegraph: telegraph,
+      activeTimer: active,
+      maxActive: active,
+      damage,
+      color
+    });
+  }
+
+  private spawnBossHazard(
+    kind: 'strike' | 'vortex',
+    x: number,
+    y: number,
+    radius: number,
+    duration: number,
+    damage: number,
+    color: string
+  ): void {
+    const clamped = clampToArena(x, y, Math.min(radius, 60));
+    this.bossHazards.push({
+      id: this.nextHazardId++,
+      kind,
+      x: clamped.x,
+      y: clamped.y,
+      radius,
+      timer: duration,
+      maxTimer: duration,
+      damage,
+      color,
+      tickTimer: 0.45
     });
   }
 
@@ -1353,8 +1524,9 @@ export class GameEngine {
     const step = e.bossPatternIndex++;
 
     if (variant === 'interceptor') {
-      e.bossPatternTimer = 2.4;
-      if (step % 2 === 0) {
+      e.bossPatternTimer = 2.45;
+      const moveIdx = step % 4;
+      if (moveIdx === 0) {
         // Aimed 5-way plasma fan + wingtip shots
         for (let k = -2; k <= 2; k++) {
           const a = baseAngle + k * 0.16;
@@ -1380,14 +1552,35 @@ export class GameEngine {
             '#ff7aa2'
           );
         }
-      } else {
+      } else if (moveIdx === 1) {
         e.bossDashDirX = dirX;
         e.bossDashDirY = dirY;
         e.bossChargeTelegraph = 0.55;
+      } else if (moveIdx === 2) {
+        // NEW: 3 curving homing plasma orbs
+        this.particles.spawnText(e.x, e.y - e.radius - 16, '追踪离子球', '#ff7aa2', 14, 0.9);
+        for (let k = -1; k <= 1; k++) {
+          const a = baseAngle + k * 0.45;
+          this.fireEnemyProjectile(
+            e.x + Math.cos(a) * e.radius,
+            e.y + Math.sin(a) * e.radius,
+            Math.cos(a) * 215,
+            Math.sin(a) * 215,
+            Math.round(e.damage * 0.78),
+            '#ff7aa2',
+            true,
+            2.7
+          );
+        }
+      } else {
+        // NEW: Aimed crimson railgun laser
+        this.particles.spawnText(e.x, e.y - e.radius - 16, '猩红轨炮', '#ff2a6d', 15, 0.9);
+        this.spawnBossLaser(e, baseAngle, 0, 820, 24, 0.78, 0.65, Math.round(e.damage * 0.85), '#ff2a6d');
       }
     } else if (variant === 'dreadnought') {
-      e.bossPatternTimer = 2.9;
-      if (step % 3 === 0) {
+      e.bossPatternTimer = 2.85;
+      const moveIdx = step % 4;
+      if (moveIdx === 0) {
         // 14-way amber fortress spiral barrage
         const count = 14;
         const offset = e.angle;
@@ -1403,7 +1596,7 @@ export class GameEngine {
           );
         }
         this.particles.spawnRing(e.x, e.y, 120, e.color, 0.35, 4);
-      } else if (step % 3 === 1) {
+      } else if (moveIdx === 1) {
         // Summon 4 escort drones
         for (let k = 0; k < 4; k++) {
           const a = (k / 4) * Math.PI * 2 + e.angle;
@@ -1412,14 +1605,25 @@ export class GameEngine {
           this.spawnEnemy('swarmer', sx, sy, this.stats.time, false);
           this.particles.spawnRing(sx, sy, 34, e.color, 0.25, 2);
         }
-      } else {
+      } else if (moveIdx === 2) {
         // Telegraphed AoE shockwave slam
         e.bossSlamRadius = 175;
         e.bossSlamTelegraph = 0.75;
+      } else {
+        // NEW: Orbital bombardment lock-on zones
+        this.particles.spawnText(e.x, e.y - e.radius - 16, '轨道轰炸', '#ff8c00', 15, 0.9);
+        for (let k = 0; k < 5; k++) {
+          const ang = (k / 5) * Math.PI * 2 + Math.random() * 0.5;
+          const rad = k === 0 ? 18 : 85 + Math.random() * 75;
+          const leadX = p.x + p.vx * 0.25 + Math.cos(ang) * rad;
+          const leadY = p.y + p.vy * 0.25 + Math.sin(ang) * rad;
+          this.spawnBossHazard('strike', leadX, leadY, 68, 0.85 + k * 0.1, Math.round(e.damage * 0.82), '#ff8c00');
+        }
       }
     } else if (variant === 'overlord') {
-      e.bossPatternTimer = 2.6;
-      if (step % 2 === 0) {
+      e.bossPatternTimer = 2.65;
+      const moveIdx = step % 4;
+      if (moveIdx === 0) {
         // Double offset 8-way geometric crystal rings
         for (let ring = 0; ring < 2; ring++) {
           const count = 8;
@@ -1438,7 +1642,7 @@ export class GameEngine {
           }
         }
         this.particles.spawnRing(e.x, e.y, 115, e.color, 0.35, 4);
-      } else {
+      } else if (moveIdx === 1) {
         // Phase-blink teleport ~210px from player
         const blinkAngle = Math.random() * Math.PI * 2;
         const clamped = clampToArena(
@@ -1449,11 +1653,53 @@ export class GameEngine {
         e.bossTeleportX = clamped.x;
         e.bossTeleportY = clamped.y;
         e.bossTeleportTimer = 0.7;
+      } else if (moveIdx === 2) {
+        // NEW: 4-way rotating prism laser cross
+        this.particles.spawnText(e.x, e.y - e.radius - 16, '棱镜扫射', '#e879f9', 15, 0.9);
+        const startA = baseAngle + Math.PI / 4;
+        for (let k = 0; k < 4; k++) {
+          this.spawnBossLaser(
+            e,
+            startA + (k * Math.PI) / 2,
+            0.52,
+            620,
+            16,
+            0.85,
+            1.25,
+            Math.round(e.damage * 0.72),
+            '#bd00ff'
+          );
+        }
+      } else {
+        // NEW: Gravity singularity vortex + crystal burst
+        this.particles.spawnText(e.x, e.y - e.radius - 16, '奇点漩涡', '#c084fc', 15, 0.9);
+        const vAng = Math.random() * Math.PI * 2;
+        this.spawnBossHazard(
+          'vortex',
+          p.x + Math.cos(vAng) * 70,
+          p.y + Math.sin(vAng) * 70,
+          155,
+          2.7,
+          Math.round(e.damage * 0.55),
+          '#c084fc'
+        );
+        for (let b = 0; b < 6; b++) {
+          const a = (b / 6) * Math.PI * 2 + e.angle;
+          this.fireEnemyProjectile(
+            e.x + Math.cos(a) * e.radius,
+            e.y + Math.sin(a) * e.radius,
+            Math.cos(a) * 195,
+            Math.sin(a) * 195,
+            Math.round(e.damage * 0.65),
+            '#f0abfc'
+          );
+        }
       }
     } else {
       // leviathan
-      e.bossPatternTimer = isPhase2 ? 2.0 : 2.7;
-      if (step % 3 === 0) {
+      e.bossPatternTimer = isPhase2 ? 2.1 : 2.75;
+      const moveIdx = step % 4;
+      if (moveIdx === 0) {
         // Twin counter-rotating rings
         const count = isPhase2 ? 12 : 9;
         for (let ring = 0; ring < 2; ring++) {
@@ -1472,7 +1718,7 @@ export class GameEngine {
           }
         }
         this.particles.spawnRing(e.x, e.y, 140, e.color, 0.38, 5);
-      } else if (step % 3 === 1) {
+      } else if (moveIdx === 1) {
         // Aimed dash + 3-way spread
         for (let k = -1; k <= 1; k++) {
           const a = baseAngle + k * 0.22;
@@ -1488,7 +1734,7 @@ export class GameEngine {
         e.bossDashDirX = dirX;
         e.bossDashDirY = dirY;
         e.bossChargeTelegraph = isPhase2 ? 0.5 : 0.62;
-      } else {
+      } else if (moveIdx === 2) {
         // Summon 3 mini crystal shards + 12-way nova
         for (let k = 0; k < 3; k++) {
           const a = (k / 3) * Math.PI * 2 + e.angle;
@@ -1509,9 +1755,56 @@ export class GameEngine {
             e.color
           );
         }
+      } else {
+        // NEW: Sweeping Doomsday Beam(s) + 4 orbital strike zones
+        this.particles.spawnText(e.x, e.y - e.radius - 18, '末日射线', '#ff0044', 16, 0.95);
+        this.spawnBossLaser(e, baseAngle - 0.35, 0.42, 860, 28, 0.85, 1.15, Math.round(e.damage * 0.88), '#ff0044');
+        if (isPhase2) {
+          this.spawnBossLaser(
+            e,
+            baseAngle + Math.PI - 0.35,
+            0.42,
+            860,
+            28,
+            0.85,
+            1.15,
+            Math.round(e.damage * 0.88),
+            '#ff0044'
+          );
+        }
+        for (let k = 0; k < 4; k++) {
+          const ang = (k / 4) * Math.PI * 2 + Math.random() * 0.5;
+          const distR = 75 + Math.random() * 85;
+          this.spawnBossHazard(
+            'strike',
+            p.x + Math.cos(ang) * distR,
+            p.y + Math.sin(ang) * distR,
+            64,
+            0.95 + k * 0.12,
+            Math.round(e.damage * 0.82),
+            '#ff0044'
+          );
+        }
       }
     }
   }
+}
+
+function pointToSegDist(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): number {
+  const vx = x2 - x1;
+  const vy = y2 - y1;
+  const wx = px - x1;
+  const wy = py - y1;
+  const lenSq = vx * vx + vy * vy || 1;
+  const t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / lenSq));
+  return Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy));
 }
 
 function normalizeAngle(a: number): number {

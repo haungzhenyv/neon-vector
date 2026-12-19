@@ -2,6 +2,8 @@ import { COLORS, WORLD_HALF_H, WORLD_HALF_W, WORLD_HEIGHT, WORLD_WIDTH } from '.
 import type { ParticleSystem } from './systems/ParticleSystem.ts';
 import type { WeaponSystem } from './systems/WeaponSystem.ts';
 import type {
+  BossHazardZone,
+  BossLaser,
   Enemy,
   EnemyProjectile,
   JoystickState,
@@ -20,11 +22,32 @@ export interface RenderScene {
   player: PlayerState;
   enemies: Enemy[];
   enemyProjectiles: EnemyProjectile[];
+  bossLasers: BossLaser[];
+  bossHazards: BossHazardZone[];
   pickups: Pickup[];
   weapons: WeaponSystem;
   particles: ParticleSystem;
   joystick: JoystickState;
   showJoystick: boolean;
+}
+
+interface StarDef {
+  x: number;
+  y: number;
+  size: number;
+  color: string;
+  alpha: number;
+  twinkleSpeed: number;
+  twinklePhase: number;
+  sparkle: boolean;
+}
+
+interface NebulaDef {
+  x: number;
+  y: number;
+  radius: number;
+  color: string;
+  alpha: number;
 }
 
 const LIGHT_ANGLE = -Math.PI * 0.72; // Top-left directional key light
@@ -34,6 +57,8 @@ const LIGHT_Y = Math.sin(LIGHT_ANGLE);
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
   private dpr = 1;
+  private nebulae: NebulaDef[] = [];
+  private starLayers: Array<{ parallax: number; stars: StarDef[] }> = [];
 
   constructor(private canvas: HTMLCanvasElement) {
     const context = canvas.getContext('2d', { alpha: false });
@@ -41,6 +66,44 @@ export class Renderer {
       throw new Error('Could not acquire 2D canvas context');
     }
     this.ctx = context;
+    this.initStarfield();
+  }
+
+  private initStarfield(): void {
+    // Deterministic seeded RNG so starfield is consistent and crisp
+    let seed = 20261219;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    const nebulaColors = ['#1e3a8a', '#4c1d95', '#0e7490', '#701a75', '#172554', '#0f766e'];
+    this.nebulae = Array.from({ length: 6 }, (_, i) => ({
+      x: rand() * 1600,
+      y: rand() * 1600,
+      radius: 260 + rand() * 240,
+      color: nebulaColors[i % nebulaColors.length],
+      alpha: 0.13 + rand() * 0.08
+    }));
+
+    const starPalette = ['#f8fafc', '#bae6fd', '#e0e7ff', '#fef08a', '#f5d0fe'];
+    const makeLayer = (count: number, minSize: number, maxSize: number, sparkleRate: number): StarDef[] =>
+      Array.from({ length: count }, () => ({
+        x: rand() * 1400,
+        y: rand() * 1400,
+        size: minSize + rand() * (maxSize - minSize),
+        color: starPalette[Math.floor(rand() * starPalette.length)],
+        alpha: 0.45 + rand() * 0.52,
+        twinkleSpeed: 1.0 + rand() * 2.8,
+        twinklePhase: rand() * Math.PI * 2,
+        sparkle: rand() < sparkleRate
+      }));
+
+    this.starLayers = [
+      { parallax: 0.2, stars: makeLayer(95, 0.7, 1.25, 0.04) },
+      { parallax: 0.45, stars: makeLayer(55, 1.2, 2.0, 0.24) },
+      { parallax: 0.78, stars: makeLayer(28, 1.8, 2.7, 0.45) }
+    ];
   }
 
   resize(width: number, height: number): void {
@@ -56,9 +119,8 @@ export class Renderer {
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
-    // Base deep space background
-    ctx.fillStyle = COLORS.bg;
-    ctx.fillRect(0, 0, width, height);
+    // Deep cosmic space background gradient + parallax starfield
+    this.drawStarfield(ctx, camX, camY, width, height, time);
 
     // World space transform
     const viewLeft = camX - width / 2 + shakeX;
@@ -67,16 +129,16 @@ export class Renderer {
     ctx.save();
     ctx.translate(-viewLeft, -viewTop);
 
-    this.drawGrid(ctx, viewLeft, viewTop, width, height, time);
     this.drawArenaBorder(ctx, time);
-
+    this.drawBossHazards(ctx, scene.bossHazards, time);
     this.drawPickups(ctx, scene.pickups, viewLeft, viewTop, width, height, time);
     this.drawRings(ctx, scene.particles);
     this.drawAfterimages(ctx, scene.particles);
     this.drawEnemies(ctx, scene.enemies, viewLeft, viewTop, width, height, time);
     this.drawPlayer(ctx, scene.player, time);
+    this.drawBossLasers(ctx, scene.bossLasers, time);
     this.drawWeapons(ctx, scene.weapons, scene.player, time);
-    this.drawEnemyProjectiles(ctx, scene.enemyProjectiles, viewLeft, viewTop, width, height);
+    this.drawEnemyProjectiles(ctx, scene.enemyProjectiles, viewLeft, viewTop, width, height, time);
     this.drawParticles(ctx, scene.particles);
     this.drawFloatingTexts(ctx, scene.particles);
 
@@ -96,58 +158,236 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawGrid(
+  private drawStarfield(
     ctx: CanvasRenderingContext2D,
-    viewLeft: number,
-    viewTop: number,
+    camX: number,
+    camY: number,
     width: number,
     height: number,
     time: number
   ): void {
-    const cell = 64;
-    const major = 256;
-    const startX = Math.max(-WORLD_HALF_W, Math.floor(viewLeft / cell) * cell);
-    const endX = Math.min(WORLD_HALF_W, Math.ceil((viewLeft + width) / cell) * cell);
-    const startY = Math.max(-WORLD_HALF_H, Math.floor(viewTop / cell) * cell);
-    const endY = Math.min(WORLD_HALF_H, Math.ceil((viewTop + height) / cell) * cell);
+    // Deep cosmic gradient base
+    const sky = ctx.createLinearGradient(0, 0, width * 0.6, height);
+    sky.addColorStop(0, '#040614');
+    sky.addColorStop(0.5, '#07091c');
+    sky.addColorStop(1, '#090619');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, width, height);
 
-    ctx.strokeStyle = COLORS.grid;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = startX; x <= endX; x += cell) {
-      if (x % major === 0) continue;
-      ctx.moveTo(x, startY);
-      ctx.lineTo(x, endY);
+    // Soft parallax nebula clouds
+    const nebTile = 1600;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < this.nebulae.length; i++) {
+      const n = this.nebulae[i];
+      let sx = mod(n.x - camX * 0.14 + Math.sin(time * 0.08 + i) * 18, nebTile) - nebTile * 0.15;
+      let sy = mod(n.y - camY * 0.14 + Math.cos(time * 0.06 + i) * 18, nebTile) - nebTile * 0.15;
+      if (sx > width + n.radius) sx -= nebTile;
+      if (sy > height + n.radius) sy -= nebTile;
+      if (sx < -n.radius || sy < -n.radius) continue;
+      const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, n.radius);
+      g.addColorStop(0, hexAlpha(n.color, n.alpha));
+      g.addColorStop(0.5, hexAlpha(n.color, n.alpha * 0.4));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(sx, sy, n.radius, 0, Math.PI * 2);
+      ctx.fill();
     }
-    for (let y = startY; y <= endY; y += cell) {
-      if (y % major === 0) continue;
-      ctx.moveTo(startX, y);
-      ctx.lineTo(endX, y);
-    }
-    ctx.stroke();
+    ctx.restore();
 
-    const pulse = 0.72 + 0.16 * Math.sin(time * 1.4);
-    ctx.strokeStyle = `rgba(34, 58, 120, ${pulse})`;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    const mStartX = Math.max(-WORLD_HALF_W, Math.floor(viewLeft / major) * major);
-    const mStartY = Math.max(-WORLD_HALF_H, Math.floor(viewTop / major) * major);
-    for (let x = mStartX; x <= endX; x += major) {
-      ctx.moveTo(x, startY);
-      ctx.lineTo(x, endY);
-    }
-    for (let y = mStartY; y <= endY; y += major) {
-      ctx.moveTo(startX, y);
-      ctx.lineTo(endX, y);
-    }
-    ctx.stroke();
+    // 3 parallax star layers with twinkle
+    const tile = 1400;
+    for (let l = 0; l < this.starLayers.length; l++) {
+      const layer = this.starLayers[l];
+      const ox = camX * layer.parallax;
+      const oy = camY * layer.parallax;
+      for (let i = 0; i < layer.stars.length; i++) {
+        const s = layer.stars[i];
+        const sx = mod(s.x - ox, tile);
+        const sy = mod(s.y - oy, tile);
+        if (sx > width + 8 || sy > height + 8) continue;
 
-    ctx.fillStyle = 'rgba(0, 240, 255, 0.22)';
-    for (let x = mStartX; x <= endX; x += major) {
-      for (let y = mStartY; y <= endY; y += major) {
-        ctx.fillRect(x - 2, y - 2, 4, 4);
+        const twinkle = 0.62 + 0.38 * Math.sin(time * s.twinkleSpeed + s.twinklePhase);
+        const alpha = s.alpha * twinkle;
+        ctx.fillStyle = hexAlpha(s.color, alpha);
+        ctx.beginPath();
+        ctx.arc(sx, sy, s.size, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (s.sparkle && twinkle > 0.72) {
+          const arm = s.size * (2.6 + twinkle * 1.4);
+          ctx.strokeStyle = hexAlpha(s.color, alpha * 0.52);
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.moveTo(sx - arm, sy);
+          ctx.lineTo(sx + arm, sy);
+          ctx.moveTo(sx, sy - arm);
+          ctx.lineTo(sx, sy + arm);
+          ctx.stroke();
+        }
       }
     }
+
+    // Subtle periodic shooting stars in deep background
+    for (let m = 0; m < 2; m++) {
+      const period = 7.5 + m * 4.2;
+      const phase = (time + m * 3.1) % period;
+      if (phase > 0.9) continue;
+      const prog = phase / 0.9;
+      const startX = width * (0.2 + m * 0.55);
+      const startY = height * (0.1 + m * 0.25);
+      const dx = -220;
+      const dy = 135;
+      const hx = startX + dx * prog;
+      const hy = startY + dy * prog;
+      const alpha = Math.sin(prog * Math.PI) * 0.42;
+
+      const grad = ctx.createLinearGradient(hx, hy, hx - dx * 0.28, hy - dy * 0.28);
+      grad.addColorStop(0, hexAlpha('#e0f2fe', alpha));
+      grad.addColorStop(1, 'rgba(224,242,254,0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      ctx.lineTo(hx - dx * 0.28, hy - dy * 0.28);
+      ctx.stroke();
+    }
+  }
+
+  private drawBossHazards(ctx: CanvasRenderingContext2D, hazards: BossHazardZone[], time: number): void {
+    if (hazards.length === 0) return;
+    for (const h of hazards) {
+      if (h.kind === 'strike') {
+        const p = Math.max(0, Math.min(1, 1 - h.timer / Math.max(0.05, h.maxTimer)));
+        ctx.save();
+        ctx.fillStyle = hexAlpha(h.color, 0.08 + p * 0.16);
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, h.radius * p, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = hexAlpha(h.color, 0.65 + p * 0.35);
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, h.radius, time * 2, time * 2 + Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Crosshair ticks
+        ctx.strokeStyle = hexAlpha('#ffee00', 0.55 + p * 0.4);
+        ctx.lineWidth = 1.8;
+        const inner = h.radius * 0.35;
+        ctx.beginPath();
+        ctx.moveTo(h.x - h.radius, h.y);
+        ctx.lineTo(h.x - inner, h.y);
+        ctx.moveTo(h.x + inner, h.y);
+        ctx.lineTo(h.x + h.radius, h.y);
+        ctx.moveTo(h.x, h.y - h.radius);
+        ctx.lineTo(h.x, h.y - inner);
+        ctx.moveTo(h.x, h.y + inner);
+        ctx.lineTo(h.x, h.y + h.radius);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        // Gravity vortex
+        const fade = Math.min(1, h.timer / 0.35, (h.maxTimer - h.timer + 0.05) / 0.3);
+        ctx.save();
+        ctx.translate(h.x, h.y);
+        const pullR = h.radius * 1.35;
+        ctx.strokeStyle = hexAlpha(h.color, 0.25 * fade);
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([10, 8]);
+        ctx.beginPath();
+        ctx.arc(0, 0, pullR, -time * 1.4, -time * 1.4 + Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Swirling spiral arcs
+        ctx.globalCompositeOperation = 'lighter';
+        for (let arm = 0; arm < 3; arm++) {
+          const base = -time * 3.8 + (arm * Math.PI * 2) / 3;
+          ctx.strokeStyle = hexAlpha(arm % 2 === 0 ? h.color : '#38bdf8', 0.58 * fade);
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          for (let s = 0; s <= 12; s++) {
+            const t = s / 12;
+            const r = h.radius * (0.14 + t * 0.86);
+            const a = base + t * 2.4;
+            const px = Math.cos(a) * r;
+            const py = Math.sin(a) * r;
+            if (s === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+        ctx.globalCompositeOperation = 'source-over';
+
+        // Dark singularity core
+        const coreGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, h.radius * 0.42);
+        coreGrad.addColorStop(0, hexAlpha('#03000a', 0.95 * fade));
+        coreGrad.addColorStop(0.65, hexAlpha(h.color, 0.55 * fade));
+        coreGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = coreGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, h.radius * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  private drawBossLasers(ctx: CanvasRenderingContext2D, lasers: BossLaser[], time: number): void {
+    if (lasers.length === 0) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const l of lasers) {
+      const x2 = l.x + Math.cos(l.angle) * l.length;
+      const y2 = l.y + Math.sin(l.angle) * l.length;
+
+      if (l.telegraphTimer > 0) {
+        const p = 1 - l.telegraphTimer / Math.max(0.05, l.maxTelegraph);
+        const blink = 0.45 + 0.4 * Math.sin(time * 28);
+        ctx.strokeStyle = hexAlpha(l.color, blink * (0.4 + p * 0.6));
+        ctx.lineWidth = 2.5 + p * 2.5;
+        ctx.setLineDash([16, 10]);
+        ctx.beginPath();
+        ctx.moveTo(l.x, l.y);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Charging muzzle orb
+        ctx.fillStyle = hexAlpha('#ffffff', 0.4 + p * 0.5);
+        ctx.beginPath();
+        ctx.arc(l.x, l.y, 6 + p * 12, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const fade = Math.min(1, l.activeTimer / 0.18);
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = hexAlpha(l.color, 0.34 * fade);
+        ctx.lineWidth = l.width * 2.2 * fade;
+        ctx.beginPath();
+        ctx.moveTo(l.x, l.y);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = hexAlpha(l.color, 0.9 * fade);
+        ctx.lineWidth = l.width * fade;
+        ctx.beginPath();
+        ctx.moveTo(l.x, l.y);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = hexAlpha('#ffffff', fade);
+        ctx.lineWidth = Math.max(3, l.width * 0.36 * fade);
+        ctx.beginPath();
+        ctx.moveTo(l.x, l.y);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   private drawArenaBorder(ctx: CanvasRenderingContext2D, time: number): void {
@@ -1259,7 +1499,8 @@ export class Renderer {
     viewLeft: number,
     viewTop: number,
     width: number,
-    height: number
+    height: number,
+    time: number
   ): void {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -1272,18 +1513,36 @@ export class Renderer {
       ) {
         continue;
       }
-      ctx.fillStyle = hexAlpha(p.color, 0.35);
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius * 2.0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = p.color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius * 0.45, 0, Math.PI * 2);
-      ctx.fill();
+      if (p.homing) {
+        // Spinning neon star seeker for homing orbs
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(time * 7 + p.id);
+        ctx.fillStyle = hexAlpha(p.color, 0.35);
+        ctx.beginPath();
+        ctx.arc(0, 0, p.radius * 2.1, 0, Math.PI * 2);
+        ctx.fill();
+        drawRegularPolygon(ctx, 0, 0, p.radius * 1.2, 4, 0);
+        ctx.fillStyle = p.color;
+        ctx.fill();
+        drawRegularPolygon(ctx, 0, 0, p.radius * 0.72, 4, Math.PI / 4);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = hexAlpha(p.color, 0.35);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius * 2.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.restore();
   }
@@ -1397,6 +1656,10 @@ export class Renderer {
     ctx.fill();
     ctx.restore();
   }
+}
+
+function mod(n: number, m: number): number {
+  return ((n % m) + m) % m;
 }
 
 function drawRegularPolygon(

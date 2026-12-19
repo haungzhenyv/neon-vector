@@ -137,6 +137,38 @@ export interface EnemyProjectile {
   damage: number;
   color: string;
   life: number;
+  homing?: boolean;
+  speed?: number;
+}
+
+export interface BossLaser {
+  id: number;
+  ownerId: number;
+  x: number;
+  y: number;
+  angle: number;
+  sweepSpeed: number;
+  length: number;
+  width: number;
+  telegraphTimer: number;
+  maxTelegraph: number;
+  activeTimer: number;
+  maxActive: number;
+  damage: number;
+  color: string;
+}
+
+export interface BossHazardZone {
+  id: number;
+  kind: 'strike' | 'vortex';
+  x: number;
+  y: number;
+  radius: number;
+  timer: number;
+  maxTimer: number;
+  damage: number;
+  color: string;
+  tickTimer: number;
 }
 
 export interface OrbitalBlade {
