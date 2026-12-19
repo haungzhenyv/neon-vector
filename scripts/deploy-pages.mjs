@@ -1,7 +1,19 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+
+function copyDirRecursive(src, dest) {
+  mkdirSync(dest, { recursive: true });
+  for (const entry of readdirSync(src, { withFileTypes: true })) {
+    const srcPath = join(src, entry.name);
+    const destPath = join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(srcPath, destPath);
+    } else if (entry.isFile()) {
+      copyFileSync(srcPath, destPath);
+    }
+  }
+}
 
 const rootDir = resolve(process.cwd());
 const distDir = join(rootDir, 'dist');
@@ -22,9 +34,9 @@ if (!remoteUrl) {
   process.exit(1);
 }
 
-const tempDir = mkdtempSync(join(tmpdir(), 'neon-vector-pages-'));
+const tempDir = mkdtempSync(join(rootDir, '.deploy-tmp-'));
 try {
-  cpSync(distDir, tempDir, { recursive: true });
+  copyDirRecursive(distDir, tempDir);
   writeFileSync(join(tempDir, '.nojekyll'), '');
 
   const runGit = (args) => execFileSync('git', args, { cwd: tempDir, stdio: 'inherit' });
